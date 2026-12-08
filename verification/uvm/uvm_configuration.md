@@ -453,3 +453,238 @@ uvm_config_db#(ram_agent_config)::set(this, "env_h.agent_h", "ram_agent_config",
 ```
 
 Use an object when several related values belong together; use individual entries when a small number of independent settings is more appropriate.
+
+## Wildcard configuration paths
+
+We use `*` in the `uvm_config_db::set()` instance path as a wildcard to configure multiple components or matching component paths in a UVM testbench. This avoids writing the complete hierarchy path for every component. When a component calls `get()`, the configuration database checks whether its full hierarchy path matches the configured wildcard pattern.
+
+Wildcards are useful for sharing the same setting with multiple agents, drivers, or monitors.
+
+```systemverilog
+uvm_config_db#(bit)::set(
+  this,
+  "*agent*",
+  "is_active",
+  1
+);
+```
+
+The `bit` value can represent the agent mode:
+
+- `1` means `UVM_ACTIVE`.
+- `0` means `UVM_PASSIVE`.
+
+Inside the agent, retrieve the setting from the agent's own scope:
+
+```systemverilog
+bit is_active;
+
+if (!uvm_config_db#(bit)::get(
+  this,
+  "",
+  "is_active",
+  is_active
+)) begin
+  `uvm_fatal("CONFIG", "is_active not found")
+end
+```
+
+### Wildcard argument meaning
+
+| Argument | Meaning |
+| --- | --- |
+| `bit` | Data type of the configuration value |
+| `set` | Stores a configuration entry |
+| `this` | Current test component used as the context |
+| `"*agent*"` | Target component hierarchy wildcard |
+| `"is_active"` | Configuration field name |
+| `1` | Value being passed |
+
+The pattern `"*agent*"` can match component instance paths containing `agent`, such as:
+
+- `uvm_test_top.env_h.agent_h`
+- `uvm_test_top.env_h.apb_agent`
+- `uvm_test_top.env_h.spi_agent`
+
+### Complete active/passive agent example
+
+```systemverilog
+class ram_test extends uvm_test;
+
+  `uvm_component_utils(ram_test)
+
+  ram_env env_h;
+
+  function new(string name = "ram_test",
+               uvm_component parent = null);
+    super.new(name, parent);
+  endfunction
+
+  function void build_phase(uvm_phase phase);
+    super.build_phase(phase);
+
+    uvm_config_db#(bit)::set(
+      this,
+      "env_h.agent_h",
+      "is_active",
+      1
+    );
+
+    env_h = ram_env::type_id::create("env_h", this);
+  endfunction
+
+endclass
+```
+
+```systemverilog
+class ram_env extends uvm_env;
+
+  `uvm_component_utils(ram_env)
+
+  ram_agent agent_h;
+
+  function new(string name = "ram_env",
+               uvm_component parent = null);
+    super.new(name, parent);
+  endfunction
+
+  function void build_phase(uvm_phase phase);
+    super.build_phase(phase);
+
+    agent_h = ram_agent::type_id::create("agent_h", this);
+  endfunction
+
+endclass
+```
+
+```systemverilog
+class ram_agent extends uvm_agent;
+
+  `uvm_component_utils(ram_agent)
+
+  bit is_active;
+
+  ram_driver drv_h;
+  ram_sequencer seqr_h;
+  ram_monitor mon_h;
+
+  function new(string name = "ram_agent",
+               uvm_component parent = null);
+    super.new(name, parent);
+  endfunction
+
+  function void build_phase(uvm_phase phase);
+    super.build_phase(phase);
+
+    if (!uvm_config_db#(bit)::get(
+      this,
+      "",
+      "is_active",
+      is_active
+    )) begin
+      `uvm_fatal("CONFIG", "is_active not found")
+    end
+
+    // The monitor is required in both modes.
+    mon_h = ram_monitor::type_id::create("mon_h", this);
+
+    if (is_active == 1) begin
+      drv_h = ram_driver::type_id::create("drv_h", this);
+      seqr_h = ram_sequencer::type_id::create("seqr_h", this);
+    end
+  endfunction
+
+endclass
+```
+
+Using the UVM enumeration is more descriptive than using `bit`:
+
+```systemverilog
+uvm_config_db#(uvm_active_passive_enum)::set(
+  this,
+  "env_h.agent_h",
+  "is_active",
+  UVM_ACTIVE
+);
+```
+
+```systemverilog
+uvm_active_passive_enum is_active;
+
+if (!uvm_config_db#(uvm_active_passive_enum)::get(
+  this,
+  "",
+  "is_active",
+  is_active
+)) begin
+  `uvm_fatal("CONFIG", "Configuration not found")
+end
+```
+
+## Configuring a particular agent in an array
+
+When an environment contains multiple agents, the test can give each agent instance a separate configuration.
+
+```systemverilog
+class ram_env extends uvm_env;
+
+  ram_agent agent_h[];
+
+  function void build_phase(uvm_phase phase);
+    super.build_phase(phase);
+
+    agent_h = new[4];
+
+    foreach (agent_h[i])
+      agent_h[i] = ram_agent::type_id::create(
+        $sformatf("agent_h[%0d]", i),
+        this
+      );
+  endfunction
+
+endclass
+```
+
+Here:
+
+- `agent_h[0]` is the first agent.
+- `agent_h[1]` is the second agent.
+- `agent_h[2]` is the third agent.
+- `agent_h[3]` is the fourth agent.
+
+To configure the third agent as passive, use its instance name relative to the test:
+
+```systemverilog
+uvm_config_db#(uvm_active_passive_enum)::set(
+  this,
+  "env_h.agent_h[2]",
+  "is_active",
+  UVM_PASSIVE
+);
+```
+
+The agent retrieves the setting using its own scope:
+
+```systemverilog
+uvm_active_passive_enum is_active;
+
+if (!uvm_config_db#(uvm_active_passive_enum)::get(
+  this,
+  "",
+  "is_active",
+  is_active
+)) begin
+  `uvm_fatal("CONFIG", "Configuration not found")
+end
+```
+
+### Result
+
+| Agent | Configuration |
+| --- | --- |
+| `agent_h[0]` | Default / other setting |
+| `agent_h[1]` | Default / other setting |
+| `agent_h[2]` | `UVM_PASSIVE` |
+| `agent_h[3]` | Default / other setting |
+
+For a wildcard-style hierarchy pattern, use a path such as `"*.agent_h[2].*"` only if the wildcard syntax supported by your UVM/configuration database implementation matches the array instance name. A more direct and unambiguous example is `"env_h.agent_h[2]"` when the set call is made from `ram_test` with `this` as the context.
